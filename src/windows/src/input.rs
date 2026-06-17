@@ -45,6 +45,14 @@ use windows::core::{PCWSTR, w};
 // Not re-exported by windows-rs 0.62's WindowsAndMessaging metadata.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+// Private app message posted cross-thread from the mpv-thread WndProc hook
+// when the top-level window is activated (e.g. Alt-Tab back into the app). The
+// input window lives on its own thread, so Windows does not restore focus to
+// it automatically on activation; handling this on the input thread lets it
+// reclaim focus, which fires WM_SETFOCUS and re-arms keyboard input for CEF.
+// WM_APP = 0x8000.
+const WM_APP_REFOCUS: u32 = 0x8000 + 1;
+
 // =====================================================================
 // CEF cursor-type ordinals + event flags (mirrors cef_types.h)
 // =====================================================================
@@ -429,6 +437,15 @@ unsafe extern "system" fn input_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             return LRESULT(0);
         }
 
+        WM_APP_REFOCUS => {
+            // Posted from the WndProc hook on window activation. Runs on the
+            // input thread (this window's own thread), so SetFocus is always
+            // permitted here and moves focus back onto the input window, which
+            // fires WM_SETFOCUS above and re-arms keyboard input for CEF.
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+            return LRESULT(0);
+        }
+
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -555,4 +572,21 @@ pub fn jfn_input_windows_set_cursor(t: c_int) {
     let hwnd = HWND(hwnd_raw as *mut _);
     // wparam = hwnd, lparam = MAKELPARAM(HTCLIENT=1, 0)
     let _ = unsafe { PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd_raw), LPARAM(1)) };
+}
+
+/// Re-arm keyboard focus for CEF after the top-level window is activated.
+///
+/// Called from the mpv-thread WndProc hook on WM_ACTIVATE. The input window
+/// runs on its own thread, so Windows does not automatically restore focus to
+/// it when the app is re-activated (e.g. Alt-Tab back from a game); without
+/// this, keystrokes are dropped until the user clicks the window. Posting
+/// (rather than sending) keeps this safe to call from inside the hook, and the
+/// actual SetFocus happens on the input thread in WM_APP_REFOCUS.
+pub fn jfn_input_windows_refocus() {
+    let hwnd_raw = STATE.lock().input_hwnd_raw;
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut _);
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_REFOCUS, WPARAM(0), LPARAM(0)) };
 }

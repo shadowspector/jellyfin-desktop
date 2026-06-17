@@ -23,7 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CWPRETSTRUCT, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HHOOK, IsIconic, IsZoomed, SIZE_MINIMIZED, SPI_GETWORKAREA,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW, SystemParametersInfoW,
-    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CLOSE, WM_SIZE, WS_CAPTION, WS_THICKFRAME,
+    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_ACTIVATE, WM_CLOSE, WM_SIZE, WS_CAPTION,
+    WS_THICKFRAME,
 };
 
 use jfn_mpv::api::{
@@ -37,8 +38,8 @@ use jfn_playback::shutdown::jfn_shutdown_initiate;
 
 // Input thread lives in `crate::input`.
 use crate::input::{
-    jfn_input_windows_resize_to_parent, jfn_input_windows_run_input_thread,
-    jfn_input_windows_stop_input_thread,
+    jfn_input_windows_refocus, jfn_input_windows_resize_to_parent,
+    jfn_input_windows_run_input_thread, jfn_input_windows_stop_input_thread,
 };
 
 // =====================================================================
@@ -292,6 +293,16 @@ unsafe extern "system" fn mpv_wndproc_hook(n_code: c_int, wp: WPARAM, lp: LPARAM
                 }
             } else if msg.message == WM_CLOSE {
                 jfn_shutdown_initiate();
+            } else if msg.message == WM_ACTIVATE {
+                // Low word of wParam is WA_INACTIVE (0) when the window is
+                // being deactivated, or WA_ACTIVE / WA_CLICKACTIVE otherwise.
+                // The input window runs on its own thread, so Windows does not
+                // restore focus to it on activation; re-arm it explicitly so
+                // keyboard input works the moment the window is focused (e.g.
+                // Alt-Tab back from a game) instead of only after a mouse click.
+                if (msg.wParam.0 & 0xFFFF) != 0 {
+                    jfn_input_windows_refocus();
+                }
             }
         }
     }
